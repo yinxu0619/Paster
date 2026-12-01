@@ -40,6 +40,24 @@ final class PersistenceManager {
 
     var mainContext: ModelContext { container.mainContext }
 
+    private func unpinnedItems(before cutoff: Date) -> FetchDescriptor<ClipboardItem> {
+        FetchDescriptor(predicate: #Predicate { !$0.isPinned && $0.createdAt < cutoff })
+    }
+
+    func countUnpinnedItems(before cutoff: Date) throws -> Int {
+        try mainContext.fetchCount(unpinnedItems(before: cutoff))
+    }
+
+    func deleteUnpinnedItems(before cutoff: Date) throws {
+        let items = try mainContext.fetch(unpinnedItems(before: cutoff))
+        for item in items { mainContext.delete(item) }
+        do { try mainContext.save() }
+        catch {
+            mainContext.rollback()
+            throw error
+        }
+    }
+
     /// 把旧版本存在 `ClipboardItem` 行内的原图分批搬到 `ClipboardImage`，并清掉失去
     /// 所属记录的孤儿图片。幂等：每一批独立保存，中途退出下次启动接着搬；无旧数据时
     /// 只花一次计数查询。分批是为了避免一次把全部原图（可达数百 MB）读进内存。

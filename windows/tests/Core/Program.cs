@@ -71,6 +71,22 @@ try
     await reopened.DeleteAsync(a.Id);
     Check((await reopened.GetItemsAsync()).Count == 0, "Delete removes the selected row");
 
+    var cutoff = new DateTimeOffset(2026, 1, 1, 8, 0, 0, TimeSpan.Zero);
+    var older = cutoff.AddSeconds(-1).ToOffset(TimeSpan.FromHours(8));
+    var pinnedOld = new ClipboardItem { CreatedAt = older, IsPinned = true };
+    var boundary = new ClipboardItem { CreatedAt = cutoff.ToOffset(TimeSpan.FromHours(-5)) };
+    var recent = new ClipboardItem { CreatedAt = cutoff.AddSeconds(1) };
+    foreach (var item in new[] { pinnedOld, boundary, recent, new ClipboardItem { CreatedAt = older } })
+    {
+        await reopened.AddAsync(item);
+    }
+    Check(await reopened.CountUnpinnedBeforeAsync(cutoff) == 1, "Age preview handles UTC offsets and an exclusive cutoff");
+    Check(await reopened.DeleteUnpinnedBeforeAsync(cutoff) == 1, "Age deletion matches the preview");
+    Check(await reopened.DeleteUnpinnedBeforeAsync(cutoff) == 0, "Repeated cleanup removes no further rows");
+    var survivors = (await reopened.GetItemsAsync()).Select(item => item.Id).ToHashSet();
+    Check(survivors.SetEquals(new[] { pinnedOld.Id, boundary.Id, recent.Id }), "Pinned and recent rows survive cleanup");
+    foreach (var id in survivors) { await reopened.DeleteAsync(id); }
+
     await Task.WhenAll(Enumerable.Range(0, 20).Select(i => reopened.AddAsync(new ClipboardItem { Text = $"item {i}" })));
     Check((await reopened.GetItemsAsync()).Count == 20, "Concurrent requests serialize without losing records");
     using var cancellation = new CancellationTokenSource();

@@ -185,11 +185,17 @@ struct MacOSRegression {
                         momentum: momentum, timestamp: time)
         }
         check(scroll(-3, at: 1) == 0, "Precise mouse wheel starts accumulating rather than passing through")
-        check(scroll(-7, at: 1.01) == 1, "Small smooth-wheel events accumulate into a selection")
-        check(scroll(-35, at: 1.02) == 3, "Fast precise wheel movement advances multiple candidates")
-        check(scroll(10, at: 1.03) == -1, "Reversal responds without waiting for old residual movement")
-        check(scroll(-9, at: 2) == 0, "A new burst starts with an empty accumulator")
-        check(scroll(-1, at: 3) == 0, "Residual movement does not leak between separated bursts")
+        check(scroll(-7, at: 1.35) == 0, "A small movement stays on the current card")
+        check(scroll(-20, at: 1.70) == 1, "Slow, spaced-out wheel input still completes a step")
+        check(scroll(-95, at: 1.72) == 3, "Quick travel advances several cards at once")
+        check(scroll(30, at: 1.74) == -1, "Reversal does not have to overcome leftover travel")
+        wheel.reset()
+        let slow = (0..<12).map { scroll(-10, at: 2 + Double($0) * 0.4) ?? 0 }
+        wheel.reset()
+        let fast = (0..<3).map { scroll(-40, at: 2 + Double($0) * 0.01) ?? 0 }
+        check(slow.reduce(0, +) == 4 && fast.reduce(0, +) == 4,
+              "Equal total travel covers the same number of cards at different speeds and event sizes")
+        check(scroll(-29, at: 3) == 0, "Sub-card movement is held until enough travel accumulates")
         wheel.reset()
         check(scroll(-9, at: 4) == 0, "Reopening discards old residual movement")
         check(scroll(0, phase: .ended, at: 4.01) == nil, "Zero-delta end events without a known axis pass through")
@@ -200,12 +206,15 @@ struct MacOSRegression {
         check(scroll(0, phase: .ended, at: 5.02) == nil, "Finger-lift event reaches native scrolling")
         check(scroll(-1, x: -10, momentum: .began, at: 5.03) == nil, "Horizontal momentum stays native")
         check(scroll(0, momentum: .ended, at: 5.04) == nil, "Momentum-end event reaches native scrolling")
-        check(scroll(-20, phase: .began, at: 5.05) == 2, "Vertical precise gestures select even when a driver supplies phases")
-        check(scroll(0, phase: .cancelled, at: 5.06) == 0, "Cancelled selection gestures clear state")
+        check(scroll(-30, phase: .began, at: 5.05) == 1, "Vertical precise gestures select even when a driver supplies phases")
+        check(scroll(0, phase: .ended, at: 5.06) == 0, "Lifting after vertical selection ends the gesture")
+        check(scroll(-90, momentum: .began, at: 5.07) == 0, "Vertical inertia does not overshoot the selected card")
+        check(scroll(0, momentum: .ended, at: 5.08) == 0, "Vertical inertia ends without a late step")
         check(scroll(0, x: -20, at: 6) == nil, "Unphased horizontal precise events stay native")
         check(scroll(-1, precise: false, at: 7) == 1, "Ordinary mouse wheels still select")
-        check(scroll(-1, precise: false, at: 7.01) == 0, "Duplicate coarse events do not overstep")
-        check(scroll(-1, precise: false, at: 7.12) == 1, "The next coarse notch selects again")
+        check(scroll(-1, precise: false, at: 7) == 0, "Redelivery of the same notch does not overstep")
+        check(scroll(-1, precise: false, at: 7.01) == 1, "Fast consecutive notches are preserved")
+        check(scroll(1, precise: false, at: 7.02) == -1, "A quick coarse reversal changes direction immediately")
     }
 
     static func main() throws {
@@ -213,6 +222,8 @@ struct MacOSRegression {
         checkPanelMotion()
         checkBarHeightPreview()
         checkWheelNavigation()
+        try checkClipboardBoundaries()
+        try checkHistoryAgeCleanup()
         var seen: [Int: Data] = [:]
         var collision: (Data, Data)?
         for value in 0...255 {
@@ -313,6 +324,78 @@ struct MacOSRegression {
         check(rows.first(where: { $0.isPinned })?.deduplicationKey == first.deduplicationKey, "Pinned image digest survives reopening")
         try checkImageStorage(root: root)
         print("PASS: \(checks) macOS regression checks")
+    }
+
+    static func checkClipboardBoundaries() throws {
+        typealias Action = ClipboardViewModel.PasteKeyAction
+        check(Action.resolve(target: 10, frontmost: 10, beforeDeadline: true) == .send(10), "Send to the original process")
+        check(Action.resolve(target: 10, frontmost: 11, beforeDeadline: true) == .wait, "Wait for the original app")
+        check(Action.resolve(target: 10, frontmost: 11, beforeDeadline: false) == .cancel, "Never paste into the wrong app on timeout")
+        check(Action.resolve(target: nil, frontmost: 11, beforeDeadline: true) == .cancel, "A missing target cancels delivery")
+
+        let store = PersistenceManager(configuration: ModelConfiguration(schema: PersistenceManager.schema, isStoredInMemoryOnly: true))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let monitor = ClipboardMonitor(context: store.mainContext, settings: .shared, pasteboard: board)
+        let sender = NSWorkspace.shared.runningApplications.first {
+            $0.bundleIdentifier != nil && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
+                && !AppSettings.shared.isExcluded(bundleID: $0.bundleIdentifier)
+        }!
+        monitor.poll(source: sender)
+        let padded = "  https://example.com/path?q=1  \n"
+        board.clearContents()
+        board.setString(padded, forType: .string)
+        monitor.poll(source: .current)
+        board.clearContents()
+        board.setString("another copy", forType: .string)
+        board.setString("test.paster.declared", forType: .init("org.nspasteboard.source"))
+        monitor.poll(source: .current)
+        board.clearContents()
+        board.setString("third copy", forType: .string)
+        monitor.poll(source: .current)
+
+        let all = FetchDescriptor<ClipboardItem>(sortBy: [SortDescriptor(\.createdAt)])
+        let deadline = Date.now.addingTimeInterval(2)
+        while try store.mainContext.fetchCount(all) < 3, Date.now < deadline {
+            RunLoop.current.run(until: Date.now.addingTimeInterval(0.01))
+        }
+        let rows = try store.mainContext.fetch(all)
+        check(rows.count == 3, "All three captures reached storage")
+        let link = "https://example.com/path?q=1"
+        check(rows[0].urlString == link, "Store the trimmed URL after capture")
+        check(rows[0].sourceBundleID == sender.bundleIdentifier && rows[0].sourceAppName == sender.localizedName,
+              "A pending copy belongs to the app active before the switch")
+        check(rows[1].sourceBundleID == "test.paster.declared", "An explicit source takes priority")
+        check(rows[2].sourceBundleID == NSRunningApplication.current.bundleIdentifier, "The next copy belongs to the new app")
+
+        for item in [rows[0], ClipboardItem(type: .url, text: padded, urlString: padded)] {
+            PasteService.shared.copyToPasteboard(item, to: board)
+            check(board.string(forType: .URL) == link && board.string(forType: .string) == link,
+                  "New and existing records provide both URL and text on the pasteboard")
+        }
+        PasteService.shared.copyToPasteboard(ClipboardItem(type: .url, text: "original", urlString: "invalid URL"), to: board)
+        check(board.string(forType: .string) == "original", "Invalid stored URLs retain a text fallback")
+    }
+
+    static func checkHistoryAgeCleanup() throws {
+        let store = PersistenceManager(configuration: ModelConfiguration(schema: PersistenceManager.schema, isStoredInMemoryOnly: true))
+        let cutoff = Date(timeIntervalSince1970: 1_700_000_000)
+        let old = cutoff.addingTimeInterval(-1)
+        let pinned = ClipboardItem(text: "keep", createdAt: old)
+        pinned.isPinned = true
+        for item in [ClipboardItem(type: .image, imageData: png(red: 5), createdAt: old), pinned,
+                     ClipboardItem(text: "boundary", createdAt: cutoff), ClipboardItem(text: "new")] {
+            store.mainContext.insert(item)
+        }
+        try store.mainContext.save()
+        let count = try store.countUnpinnedItems(before: cutoff)
+        check(count == 1, "Age preview excludes pinned, new and exact-cutoff rows")
+        try store.deleteUnpinnedItems(before: cutoff)
+        try store.deleteUnpinnedItems(before: cutoff)
+        let rows = try store.mainContext.fetch(FetchDescriptor<ClipboardItem>())
+        check(Set(rows.compactMap(\.text)) == ["keep", "boundary", "new"], "Age cleanup deletes exactly the previewed rows")
+        let images = try store.mainContext.fetchCount(FetchDescriptor<ClipboardImage>())
+        check(images == 0, "Age cleanup releases the deleted image")
     }
 
     /// Full-size images live in their own entity so list fetches never load them, and rows

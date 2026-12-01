@@ -13,8 +13,7 @@ final class PasteService {
 
     /// 按记录原始类型写回系统剪贴板，返回写入后的 changeCount，便于监听器忽略自身写入。
     @discardableResult
-    func copyToPasteboard(_ item: ClipboardItem) -> Int {
-        let pasteboard = NSPasteboard.general
+    func copyToPasteboard(_ item: ClipboardItem, to pasteboard: NSPasteboard = .general) -> Int {
         pasteboard.clearContents()
 
         switch item.type {
@@ -31,9 +30,16 @@ final class PasteService {
                 pasteboard.setString(text, forType: .string)
             }
         case .url:
-            if let urlString = item.urlString, let url = URL(string: urlString) {
-                pasteboard.writeObjects([url as NSURL])
-                pasteboard.setString(urlString, forType: .string)
+            if let raw = item.urlString ?? item.text {
+                // 旧记录可能保留了首尾空白。一次写入同一项的两种表示。
+                let entry = NSPasteboardItem()
+                if let link = ClipboardMonitor.webURLString(raw) {
+                    entry.setString(link, forType: .URL)
+                    entry.setString(link, forType: .string)
+                } else {
+                    entry.setString(item.text ?? raw, forType: .string)
+                }
+                pasteboard.writeObjects([entry])
             }
         case .richText:
             if let rtf = item.rtfData {
@@ -71,8 +77,8 @@ final class PasteService {
         _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
     }
 
-    /// 模拟一次 ⌘V 按键，触发当前焦点应用执行粘贴。
-    func simulatePasteKeystroke() {
+    /// 两个按键事件都发给原应用，即使前台在这期间切换也不会投递给其他进程。
+    func simulatePasteKeystroke(to pid: pid_t) {
         let source = CGEventSource(stateID: .combinedSessionState)
         let vKey = CGKeyCode(kVK_ANSI_V)
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: vKey, keyDown: true),
@@ -81,8 +87,8 @@ final class PasteService {
         }
         keyDown.flags = .maskCommand
         keyUp.flags = .maskCommand
-        keyDown.post(tap: .cghidEventTap)
-        keyUp.post(tap: .cghidEventTap)
+        keyDown.postToPid(pid)
+        keyUp.postToPid(pid)
     }
 
     /// 从记录中还原文件 URL 列表。

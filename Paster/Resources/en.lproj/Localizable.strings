@@ -33,6 +33,12 @@
 "settings.historyLimitCount" = "%d items";
 "settings.historyLimitHint" = "When the limit is exceeded, oldest unpinned items are removed. Pinned items are kept.";
 "settings.clearAllHistory" = "Clear All History";
+"settings.ageThreshold" = "Older than %d days";
+"settings.ageCount" = "%d unpinned items";
+"settings.ageCountError" = "Couldn’t count matching items.";
+"settings.ageDelete" = "Delete matching items";
+"settings.ageConfirm" = "Delete %2$d unpinned items older than %1$d days? This cannot be undone.";
+"settings.ageDeleteError" = "Deletion failed. Please try again.";
 "settings.clearConfirm" = "Clear clipboard history? Pinned items will be kept. This cannot be undone.";
 "settings.clear" = "Clear All";
 "settings.cancel" = "Cancel";

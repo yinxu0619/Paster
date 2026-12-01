@@ -43,6 +43,11 @@ public sealed class SettingsWindow : Window
     private readonly HotKeyService? _hotKeys;
     private readonly Button _hotKeyButton = new();
     private readonly Button _clearHistoryButton = new();
+    private readonly Slider _ageDays = new() { Minimum = 1, Maximum = 365, StepFrequency = 1, Value = 30 };
+    private readonly TextBlock _ageCount = new();
+    private readonly Button _deleteOlder = new() { IsEnabled = false };
+    private (DateTimeOffset Cutoff, int Days, int Count)? _agePreview;
+    private int _ageRevision;
     private readonly TextBlock _storageFileText = new();
     private readonly TextBlock _storageItemsText = new();
     private readonly TextBlock _storageCacheText = new();
@@ -76,6 +81,7 @@ public sealed class SettingsWindow : Window
             if (e.WindowActivationState != WindowActivationState.Deactivated)
             {
                 _ = RefreshStorageStatsAsync();
+                _ = RefreshAgePreviewAsync();
             }
         };
     }
@@ -237,10 +243,18 @@ public sealed class SettingsWindow : Window
 
         _clearHistoryButton.Content = T("Clear All History", "清空全部历史");
         _clearHistoryButton.Click += async (_, _) => await ConfirmAndClearAsync();
+        _ageDays.Header = T("Older than 30 days", "早于 30 天的记录");
+        _ageDays.ValueChanged += async (_, _) => await RefreshAgePreviewAsync(debounce: true);
+        _deleteOlder.Content = T("Delete matching items", "删除符合条件的记录");
+        _deleteOlder.Click += async (_, _) =>
+        {
+            if (_agePreview is { Count: > 0 } preview) { await ConfirmAndClearAsync(preview); }
+        };
 
         panel.Children.Add(Section(T("History", "历史"), new UIElement[]
         {
             LabeledControl(T("Limit", "上限"), _historyLimitBox),
+            _ageDays, _ageCount, _deleteOlder,
             _clearHistoryButton
         }));
 
@@ -426,12 +440,33 @@ public sealed class SettingsWindow : Window
         return unit == 0 ? $"{bytes} B" : $"{value:0.#} {units[unit]}";
     }
 
-    /// <summary>
-    /// Confirms before clearing, matching the panel's dialog word for word via
-    /// <see cref="ClearHistoryPrompt"/>. Cancel is the default button, so Enter and Esc both back
-    /// out and only a deliberate click on the confirm button deletes anything.
-    /// </summary>
-    private async Task ConfirmAndClearAsync()
+    private async Task RefreshAgePreviewAsync(bool debounce = false)
+    {
+        int revision = ++_ageRevision;
+        int days = (int)_ageDays.Value;
+        _agePreview = null;
+        _deleteOlder.IsEnabled = false;
+        _ageDays.Header = T($"Older than {days} days", $"早于 {days} 天的记录");
+        _ageCount.Text = T("Counting…", "正在统计…");
+        try
+        {
+            if (debounce) { await Task.Delay(100); }
+            if (revision != _ageRevision) { return; }
+            var cutoff = DateTimeOffset.UtcNow.AddDays(-days);
+            int count = await _viewModel.Database.CountUnpinnedBeforeAsync(cutoff);
+            if (revision != _ageRevision) { return; }
+            _agePreview = (cutoff, days, count);
+            _ageCount.Text = T($"{count} unpinned items", $"符合条件的未置顶记录：{count} 条");
+            _deleteOlder.IsEnabled = count > 0;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Could not count older history.", ex);
+            if (revision == _ageRevision) { _ageCount.Text = T("Could not count matching items.", "读取记录数失败"); }
+        }
+    }
+
+    private async Task ConfirmAndClearAsync((DateTimeOffset Cutoff, int Days, int Count)? older = null)
     {
         // Re-entry would throw: WinUI allows only one ContentDialog per XamlRoot at a time.
         if (_confirmingClear)
@@ -443,43 +478,49 @@ public sealed class SettingsWindow : Window
         {
             XamlRoot = _clearHistoryButton.XamlRoot,
             RequestedTheme = _clearHistoryButton.ActualTheme,
-            Title = ClearHistoryPrompt.Title(IsChinese),
+            Title = older.HasValue ? _deleteOlder.Content : ClearHistoryPrompt.Title(IsChinese),
             Content = new TextBlock
             {
-                Text = ClearHistoryPrompt.Body(IsChinese),
+                Text = older is { } preview
+                    ? T($"Delete {preview.Count} unpinned items older than {preview.Days} days? This cannot be undone.",
+                        $"删除 {preview.Days} 天前的 {preview.Count} 条未置顶记录？此操作不可撤销。")
+                    : ClearHistoryPrompt.Body(IsChinese),
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = ThemeBrushes.PrimaryText
             },
-            PrimaryButtonText = ClearHistoryPrompt.Confirm(IsChinese),
+            PrimaryButtonText = older.HasValue ? T("Delete", "删除") : ClearHistoryPrompt.Confirm(IsChinese),
             CloseButtonText = ClearHistoryPrompt.Cancel(IsChinese),
             DefaultButton = ContentDialogButton.Close
         };
 
         _confirmingClear = true;
-        ContentDialogResult result;
         try
         {
-            result = await dialog.ShowAsync();
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary) { return; }
+            if (older is { } selection)
+            {
+                int deleted = await _viewModel.DeleteUnpinnedBeforeAsync(selection.Cutoff);
+                _statusText.Text = T($"Deleted {deleted} items.", $"已删除 {deleted} 条记录。");
+            }
+            else
+            {
+                await _viewModel.ClearAllAsync();
+                _statusText.Text = ClearHistoryPrompt.Done(IsChinese);
+            }
+            await RefreshStorageStatsAsync();
+            await RefreshAgePreviewAsync();
         }
         catch (Exception ex)
         {
-            // Treat an unshowable dialog as a cancel: losing the confirmation must never mean
-            // silently deleting the history instead.
-            AppLog.Error("Could not show the clear-history confirmation.", ex);
-            return;
+            AppLog.Error("Could not complete history cleanup.", ex);
+            _statusText.Text = T("Could not complete cleanup. Please try again.", "清理未完成，请重试。");
+            await RefreshAgePreviewAsync();
         }
         finally
         {
             _confirmingClear = false;
         }
 
-        if (result != ContentDialogResult.Primary)
-        {
-            return;
-        }
-
-        await _viewModel.ClearAllAsync();
-        _statusText.Text = ClearHistoryPrompt.Done(IsChinese);
     }
 
     /// <summary>

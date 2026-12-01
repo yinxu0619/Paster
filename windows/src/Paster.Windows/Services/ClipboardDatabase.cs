@@ -404,6 +404,27 @@ public sealed class ClipboardDatabase
     public Task ClearAsync() =>
         RunAsync(() => Clear());
 
+    // CreatedAt is stored with the writer's UTC offset, so textual ordering can cross the cutoff incorrectly.
+    private const string OlderUnpinned = " FROM ClipboardItems WHERE IsPinned = 0 AND julianday(CreatedAt) < julianday($cutoff)";
+
+    public Task<int> CountUnpinnedBeforeAsync(DateTimeOffset cutoff) => RunAsync(() =>
+    {
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*)" + OlderUnpinned;
+        command.Parameters.AddWithValue("$cutoff", cutoff.ToString("O"));
+        return Convert.ToInt32(command.ExecuteScalar());
+    });
+
+    public Task<int> DeleteUnpinnedBeforeAsync(DateTimeOffset cutoff) => RunAsync(() =>
+    {
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE" + OlderUnpinned;
+        command.Parameters.AddWithValue("$cutoff", cutoff.ToString("O"));
+        return command.ExecuteNonQuery();
+    });
+
     public Task EnforceHistoryLimitAsync(int limit) =>
         RunAsync(() => EnforceHistoryLimit(limit));
 

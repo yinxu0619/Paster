@@ -273,6 +273,16 @@ public sealed class ClipboardViewModel : INotifyPropertyChanged
         await RefreshAsync();
     }
 
+    public async Task<int> DeleteUnpinnedBeforeAsync(DateTimeOffset cutoff)
+    {
+        int deleted;
+        await _mutations.WaitAsync();
+        try { deleted = await _database.DeleteUnpinnedBeforeAsync(cutoff); }
+        finally { _mutations.Release(); }
+        await RefreshAsync();
+        return deleted;
+    }
+
     public void MoveSelection(int delta)
     {
         if (Items.Count == 0)

@@ -12,7 +12,8 @@ final class ClipboardMonitor {
     private let settings: AppSettings
     private var timer: Timer?
     private let processingQueue = DispatchQueue(label: "Paster.clipboardProcessing", qos: .userInitiated)
-    private var previousBundleID: String?
+    private var previousApplication: NSRunningApplication?
+    private let pasteboard: NSPasteboard
     private var generation = UUID()
     private var lastChangeCount: Int
 
@@ -22,11 +23,12 @@ final class ClipboardMonitor {
     /// 单条文本的最大记录长度，超长截断以防异常内容拖垮存储（第 4 轮容错）。
     private let maxTextLength = 1_000_000
 
-    init(context: ModelContext, settings: AppSettings) {
+    init(context: ModelContext, settings: AppSettings, pasteboard: NSPasteboard = .general) {
         self.context = context
         self.settings = settings
-        self.lastChangeCount = NSPasteboard.general.changeCount
-        self.previousBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        self.pasteboard = pasteboard
+        self.lastChangeCount = pasteboard.changeCount
+        self.previousApplication = NSWorkspace.shared.frontmostApplication
     }
 
     /// 启动轮询监听。
@@ -69,11 +71,10 @@ final class ClipboardMonitor {
 
     private func poll() { poll(source: NSWorkspace.shared.frontmostApplication) }
 
-    private func poll(source: NSRunningApplication?) {
-        let pasteboard = NSPasteboard.general
+    func poll(source: NSRunningApplication?) {
         let current = pasteboard.changeCount
-        let previous = previousBundleID
-        previousBundleID = source?.bundleIdentifier
+        let previous = previousApplication
+        previousApplication = source
         guard current != lastChangeCount else { return }
         lastChangeCount = current
 
@@ -83,9 +84,10 @@ final class ClipboardMonitor {
         }
 
         // A copy observed across an excluded-app transition is ambiguous: discard it.
-        guard !Self.shouldSkipCopy(previousBundleID: previous, currentBundleID: source?.bundleIdentifier,
+        guard !Self.shouldSkipCopy(previousBundleID: previous?.bundleIdentifier, currentBundleID: source?.bundleIdentifier,
                                   excluded: Set(settings.excludedBundleIDs)) else { return }
-        recordContent(from: pasteboard, source: source)
+        // 切换应用时先收取上一段前台时间内的复制，再把新应用用于后续变化。
+        recordContent(from: pasteboard, source: previous ?? source)
     }
 
     static func shouldSkipCopy(previousBundleID: String?, currentBundleID: String?, excluded: Set<String>) -> Bool {
@@ -95,13 +97,18 @@ final class ClipboardMonitor {
     /// 解析并记录当前剪贴板内容。
     /// 优先级：图片 > 文件 > 网页链接 > 富文本 > 纯文本。
     private func recordContent(from pasteboard: NSPasteboard, source: NSRunningApplication?) {
-        let appName = source?.localizedName
-        let bundleID = source?.bundleIdentifier
-
         let declaredSource = pasteboard.string(forType: NSPasteboard.PasteboardType("org.nspasteboard.source"))
         guard !Self.hasPrivateContent(types: pasteboard.types ?? []),
-              !settings.isExcluded(bundleID: bundleID),
               !settings.isExcluded(bundleID: declaredSource) else { return }
+        let bundleID: String?
+        let appName: String?
+        if let declaredSource, !declaredSource.isEmpty, declaredSource != source?.bundleIdentifier {
+            bundleID = declaredSource
+            appName = NSRunningApplication.runningApplications(withBundleIdentifier: declaredSource).first?.localizedName ?? declaredSource
+        } else {
+            bundleID = source?.bundleIdentifier
+            appName = source?.localizedName
+        }
 
         // Snapshot the bytes on the pasteboard thread. Decode and encode on a serial worker,
         // preserving capture order even when a large image is followed by a short text copy.
@@ -195,10 +202,10 @@ final class ClipboardMonitor {
         let string = pasteboard.string(forType: .string)
 
         // 3. 网页链接
-        if let string, Self.isWebURL(string) {
+        if let string, let link = Self.webURLString(string) {
             return ClipboardSnapshot(type: .url,
                                  text: string,
-                                 urlString: string,
+                                 urlString: link,
                                  sourceAppName: appName,
                                  sourceBundleID: bundleID)
         }
@@ -262,16 +269,16 @@ final class ClipboardMonitor {
     }
 
     /// 判断字符串是否为单个 http/https 网页链接。
-    static func isWebURL(_ string: String) -> Bool {
+    static func webURLString(_ string: String) -> String? {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               !trimmed.contains(" "),
               !trimmed.contains("\n"),
               let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased() else {
-            return false
+            return nil
         }
-        return (scheme == "http" || scheme == "https") && url.host != nil
+        return (scheme == "http" || scheme == "https") && url.host != nil ? trimmed : nil
     }
 }
 
