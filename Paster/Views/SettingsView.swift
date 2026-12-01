@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftData
 
 /// 设置界面（第 4 轮新增）。
 ///
@@ -169,6 +170,8 @@ struct SettingsView: View {
                 Text(L10n.tr("settings.historyLimitHint"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+
+                HistoryAgeCleanupView(onDelete: viewModel.refreshStorageStats)
 
                 Button(role: .destructive) {
                     showingClearConfirm = true
@@ -351,5 +354,57 @@ struct SettingsView: View {
         } label: {
             Label(L10n.tr("settings.addApp"), systemImage: "plus")
         }
+    }
+}
+
+private struct HistoryAgeCleanupView: View {
+    let onDelete: () -> Void
+    @State private var days = 30.0
+    @State private var cutoff = Date.now
+    @State private var count: Int?
+    @State private var confirming = false
+    @State private var deleteFailed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Slider(value: $days, in: 1...365, step: 1) {
+                Text(L10n.tr("settings.ageThreshold", Int(days)))
+            }
+            HStack {
+                Text(count.map { L10n.tr("settings.ageCount", $0) } ?? L10n.tr("settings.ageCountError"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(L10n.tr("settings.ageDelete"), role: .destructive) { confirming = true }
+                    .disabled((count ?? 0) == 0)
+                    .confirmationDialog(L10n.tr("settings.ageConfirm", Int(days), count ?? 0),
+                                        isPresented: $confirming, titleVisibility: .visible) {
+                        Button(L10n.tr("settings.ageDelete"), role: .destructive) {
+                            do {
+                                try PersistenceManager.shared.deleteUnpinnedItems(before: cutoff)
+                                deleteFailed = false
+                                onDelete()
+                            } catch { deleteFailed = true }
+                            refreshCount()
+                        }
+                        Button(L10n.tr("settings.cancel"), role: .cancel) {}
+                    }
+            }
+            if deleteFailed { Text(L10n.tr("settings.ageDeleteError")).foregroundStyle(.red) }
+        }
+        .onAppear { updateCutoff() }
+        .onChange(of: days) { _, _ in updateCutoff() }
+        .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave,
+                                                         object: PersistenceManager.shared.mainContext)) { _ in refreshCount() }
+    }
+
+    private func updateCutoff() {
+        cutoff = Date.now.addingTimeInterval(-days * 86_400)
+        deleteFailed = false
+        refreshCount()
+    }
+
+    private func refreshCount() {
+        count = try? PersistenceManager.shared.countUnpinnedItems(before: cutoff)
     }
 }

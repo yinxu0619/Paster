@@ -5,9 +5,9 @@ import AppKit
 /// Interpret direction rather than treating pixel precision as a device identifier:
 /// smooth mouse wheels also produce precise deltas.
 struct WheelNavigation {
+    private static let pointsPerCard: CGFloat = 30
     private var accumulated: CGFloat = 0
-    private var lastInputAt: TimeInterval?
-    private var lastMouseStepAt: TimeInterval?
+    private var lastNotch: (time: TimeInterval, delta: CGFloat)?
     private var horizontalGesture: Bool?
 
     mutating func reset() { self = Self() }
@@ -16,11 +16,10 @@ struct WheelNavigation {
     mutating func steps(dx: CGFloat, dy: CGFloat, precise: Bool,
                         phase: NSEvent.Phase, momentum: NSEvent.Phase,
                         timestamp: TimeInterval) -> Int? {
-        if phase.contains(.began) || lastInputAt.map({ timestamp - $0 > 0.25 }) == true {
+        if phase.contains(.began) {
             accumulated = 0
             horizontalGesture = nil
         }
-        lastInputAt = timestamp
         let ended = phase.contains(.ended) || phase.contains(.cancelled)
             || momentum.contains(.ended)
         defer {
@@ -34,6 +33,7 @@ struct WheelNavigation {
         }
 
         if precise {
+            lastNotch = nil
             let hasPhase = !phase.isEmpty || !momentum.isEmpty
             if hasPhase && horizontalGesture == nil && (dx != 0 || dy != 0) {
                 horizontalGesture = abs(dx) > abs(dy)
@@ -43,11 +43,13 @@ struct WheelNavigation {
                 accumulated = 0
                 return nil
             }
+            // A lifted finger may keep scrolling the row horizontally, but should not keep selecting cards.
+            guard momentum.isEmpty, !phase.contains(.cancelled) else { return 0 }
             // Reversing the wheel should respond without cancelling leftover travel first.
             if accumulated * dy < 0 { accumulated = 0 }
             accumulated += dy
-            let steps = Int(accumulated / 10)
-            accumulated -= CGFloat(steps) * 10
+            let steps = Int(accumulated / Self.pointsPerCard)
+            accumulated -= CGFloat(steps) * Self.pointsPerCard
             return -steps
         }
 
@@ -55,9 +57,9 @@ struct WheelNavigation {
         horizontalGesture = nil
         let delta = abs(dx) > abs(dy) ? dx : dy
         guard delta != 0 else { return nil }
-        // Preserve one step per physical notch for coarse wheels with duplicate events.
-        if let lastMouseStepAt, timestamp - lastMouseStepAt < 0.11 { return 0 }
-        lastMouseStepAt = timestamp
+        // Separate notches can arrive milliseconds apart during a fast spin.
+        if let lastNotch, lastNotch.time == timestamp && lastNotch.delta == delta { return 0 }
+        lastNotch = (timestamp, delta)
         return delta < 0 ? 1 : -1
     }
 }
@@ -77,8 +79,7 @@ final class WheelSelector: ObservableObject {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self else { return event }
-            // 只处理悬浮面板上的滚轮，避免误吞设置等其它窗口的滚动事件。
-            guard event.window is FloatingPanel else { return event }
+            guard Self.targetsPanel(event) else { return event }
 
             let dy = event.scrollingDeltaY != 0 ? event.scrollingDeltaY : event.deltaY
             let dx = event.scrollingDeltaX != 0 ? event.scrollingDeltaX : event.deltaX
@@ -88,6 +89,18 @@ final class WheelSelector: ObservableObject {
             if steps != 0 { self.step(steps) }
             return nil
         }
+    }
+
+    private static func targetsPanel(_ event: NSEvent) -> Bool {
+        if let window = event.window { return window is FloatingPanel }
+        // Local scroll events can arrive before AppKit associates a window with them.
+        // Use the event position (including on external displays), not the current pointer.
+        guard let location = event.cgEvent?.location, let primary = NSScreen.screens.first else {
+            return false
+        }
+        let point = NSPoint(x: location.x, y: primary.frame.maxY - location.y)
+        let number = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
+        return NSApp.window(withWindowNumber: number) is FloatingPanel
     }
 
     func stop() {

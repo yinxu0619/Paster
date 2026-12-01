@@ -33,6 +33,12 @@
 "settings.historyLimitCount" = "%d 条";
 "settings.historyLimitHint" = "超出上限时会自动删除最旧的未固定记录，固定项不受影响。";
 "settings.clearAllHistory" = "清空全部历史";
+"settings.ageThreshold" = "早于 %d 天的记录";
+"settings.ageCount" = "符合条件的未置顶记录：%d 条";
+"settings.ageCountError" = "读取记录数失败";
+"settings.ageDelete" = "删除符合条件的记录";
+"settings.ageConfirm" = "删除 %1$d 天前的 %2$d 条未置顶记录？此操作不可撤销。";
+"settings.ageDeleteError" = "删除失败，请重试。";
 "settings.clearConfirm" = "确定要清空剪贴板历史吗？置顶记录会保留，此操作不可恢复。";
 "settings.clear" = "清空全部";
 "settings.cancel" = "取消";

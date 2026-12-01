@@ -32,7 +32,8 @@ struct MotionCheck {
             store.mainContext.insert(item)
         }
         try store.mainContext.save()
-        let actions = PanelActions(paste: {_ in}, pastePlain: {_ in}, copy: {_ in}, delete: {_ in}, togglePin: {_ in}, preview: {_ in}, dismiss: {}, openSettings: {})
+        var chosen: String?
+        let actions = PanelActions(paste: { chosen = $0.text }, pastePlain: {_ in}, copy: {_ in}, delete: {_ in}, togglePin: {_ in}, preview: {_ in}, dismiss: {}, openSettings: {})
         let fullWidth = CommandLine.arguments.contains("--full-width")
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main!
         let width: CGFloat = fullWidth ? screen.frame.width : 940
@@ -46,7 +47,6 @@ struct MotionCheck {
         panel.contentViewController = hosting
         panel.setContentSize(NSSize(width: width, height: 320))
         panel.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
         pump(0.7)
         defer { panel.orderOut(nil); panel.close() }
         let views = descendants(hosting.view)
@@ -65,6 +65,31 @@ struct MotionCheck {
             precondition(ok, label)
         }
         print("scroll viewport=\(scroll.contentView.bounds), document=\(scroll.documentView!.frame), hostingFlipped=\(hosting.view.isFlipped), layerFlipped=\(hosting.view.layer?.isGeometryFlipped ?? false)")
+        // Exercise local scroll events without an associated NSWindow.
+        // Queue them in this process only, with coordinates inside the actual panel.
+        func postWheel(_ dy: Int32, at point: NSPoint) {
+            let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                             wheel1: dy, wheel2: 0, wheel3: 0)!
+            cg.location = CGPoint(x: point.x, y: NSScreen.screens[0].frame.maxY - point.y)
+            NSApp.postEvent(NSEvent(cgEvent: cg)!, atStart: false)
+            pump()
+        }
+        func checkChosen(_ number: Int, _ label: String) {
+            chosen = nil
+            key(36, "\r")
+            expect(chosen?.hasPrefix("Motion fixture \(number)\n") == true, label)
+        }
+        let overCard = panel.convertPoint(toScreen: NSPoint(x: 100, y: 100))
+        checkChosen(1, "Selection before scroll")
+        postWheel(-10, at: overCard)
+        checkChosen(1, "Small wheel movement stays on the current card")
+        postWheel(-20, at: overCard)
+        checkChosen(2, "Slow wheel movement over the panel accumulates to one card")
+        postWheel(-90, at: overCard)
+        checkChosen(5, "Fast wheel travel advances multiple cards")
+        postWheel(-90, at: NSPoint(x: overCard.x, y: panel.frame.maxY + 10))
+        checkChosen(5, "Outside scroll leaves selection alone")
+        key(115, "\u{F729}")
         let start = x()
         key(124, "\u{F703}")
         expect(abs(x() - start) < 1, "Visible next card does not move the row")
