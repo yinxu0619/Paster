@@ -21,3 +21,7 @@ xcuserdata/
 
 # Local separate git dir (corp security blocks writes under .git/)
 _gitrepo/
+
+# High-bitrate product walkthrough master & share builds (keep <4.6 MiB README embed tracked)
+docs/paster-walkthrough-master.mp4
+docs/paster-walkthrough-share.mp4

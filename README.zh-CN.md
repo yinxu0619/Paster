@@ -4,6 +4,8 @@
 
 一款原生剪贴板历史工具。后台实时记录剪贴板，全局热键呼出面板，支持文本 / 富文本 / 图片 / 文件 / 链接，本地存储、不联网。
 
+![Product walkthrough](docs/paster-walkthrough.mp4)
+
 提供 macOS 原生版（Swift / SwiftUI）与 Windows 11 原生版（C# / WinUI 3），两端交互保持一致。Windows 端说明见 [`windows/README.md`](windows/README.md)。
 
 > 本工程通过多轮增量迭代完成：V1.x 为 macOS 端并持续打磨，V2.0 新增 Windows 11 原生端。代码全部基于上一轮成果扩展，未推翻重写。
