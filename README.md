@@ -4,6 +4,8 @@
 
 A native clipboard history manager. Records clipboard content in the background, opens a panel with a global hotkey, supports text / rich text / images / files / URLs, with local-only storage and no network access.
 
+![Product walkthrough](docs/paster-walkthrough.mp4)
+
 Available as a native macOS app (Swift / SwiftUI) and a native Windows 11 app (C# / WinUI 3) that shares the same interaction model. See [`windows/README.md`](windows/README.md) for the Windows port.
 
 > This project was built through multiple incremental iterations: V1.x delivered and refined the macOS app, V2.0 added the native Windows 11 port. All code extends prior work without rewriting core logic.
