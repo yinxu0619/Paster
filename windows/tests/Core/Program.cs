@@ -35,9 +35,17 @@ try
 
     var settingsPath = Path.Combine(root, "settings.json");
     var settings = AppSettings.Load(settingsPath);
+    Check(settings.CursorWidth == 680 && settings.CursorHeight == 640 && !settings.CompactCards,
+        "Existing installations keep the original floating size and density");
+    settings.CursorWidth = 524;
+    settings.CursorHeight = 387;
+    settings.CompactCards = true;
     settings.PanelPosition = PanelPosition.Cursor;
     settings.Save();
-    Check(AppSettings.Load(settingsPath).PanelPosition == PanelPosition.Cursor, "Cursor setting survives restart");
+    var restored = AppSettings.Load(settingsPath);
+    Check(restored.CursorWidth == 524 && restored.CursorHeight == 387 && restored.CompactCards,
+        "Floating size and compact density survive restart");
+    Check(restored.PanelPosition == PanelPosition.Cursor, "Cursor setting survives restart");
 
     var db = new ClipboardDatabase(Path.Combine(root, "clipboard.db"));
     await db.InitializeAsync();

@@ -252,7 +252,7 @@ public sealed partial class MainWindow : Window
             _settingsWindow = new SettingsWindow(_settings, ViewModel, () =>
             {
                 _statusText.Text = T("Settings updated.", "设置已更新。");
-                ApplyWindowSizeForCurrentPosition();
+                if (_isVisible) PositionForCurrentSetting();
                 // Picks up a changed hotkey in the footer help text too.
                 ApplyLocalizedTexts();
                 ApplyLayoutMode();
@@ -541,6 +541,7 @@ public sealed partial class MainWindow : Window
             _countText.Text = ViewModel.ItemCountText;
         }
 
+        _historyLayout.Spacing = _settings.CompactCards ? 4 : CardSpacing;
         _historyLayout.Orientation = bar ? Orientation.Horizontal : Orientation.Vertical;
         _historyRepeater.HorizontalAlignment = bar ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
         _historySurface.HorizontalAlignment = bar ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
@@ -1158,6 +1159,9 @@ public sealed partial class MainWindow : Window
     private void ApplyCardMetrics(CardParts parts)
     {
         var bar = IsBarLayout;
+        var compact = _settings.CompactCards;
+        parts.Root.Padding = compact ? new Thickness(8, 4, 8, 4) : new Thickness(10);
+        ((Grid)parts.Root.Child).RowSpacing = compact ? 2 : 8;
         parts.Root.Width = bar ? _barCardWidth : double.NaN;
         parts.Root.Height = bar ? _barCardHeight : double.NaN;
         parts.Root.MinHeight = 0;
@@ -1167,9 +1171,9 @@ public sealed partial class MainWindow : Window
         // instead of all landing on one side.
         parts.Root.VerticalAlignment = bar ? VerticalAlignment.Center : VerticalAlignment.Top;
         parts.BodyRow.Height = bar ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
-        parts.TextPreview.MaxLines = bar ? BarPreviewLineCount() : 4;
-        parts.ImagePreview.MaxHeight = bar ? double.PositiveInfinity : 180;
-        parts.ImagePreview.MinHeight = bar ? 60 : 120;
+        parts.TextPreview.MaxLines = bar ? BarPreviewLineCount() : (compact ? 2 : 4);
+        parts.ImagePreview.MaxHeight = bar ? double.PositiveInfinity : (compact ? 72 : 180);
+        parts.ImagePreview.MinHeight = bar ? 60 : (compact ? 48 : 120);
     }
 
     /// <summary>
@@ -1179,7 +1183,7 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private int BarPreviewLineCount()
     {
-        const double chrome = 71;
+        var chrome = _settings.CompactCards ? 47d : 71d;
         const double lineHeight = 19;
         return (int)Math.Clamp(Math.Floor((_barCardHeight - chrome) / lineHeight), 1, 8);
     }
@@ -1476,10 +1480,11 @@ public sealed partial class MainWindow : Window
             >= 1200 => 5,
             _ => 4
         };
-        var spacing = Math.Max(CardSpacing, _historyLayout.Spacing);
+        if (_settings.CompactCards) targetVisibleCards += 2;
+        var spacing = _historyLayout.Spacing;
         var reserved = 92d;
         var rawWidth = (viewportWidth - reserved - (targetVisibleCards - 1) * spacing) / targetVisibleCards;
-        var width = Math.Clamp(rawWidth, 180, 360);
+        var width = _settings.CompactCards ? Math.Clamp(rawWidth, 140, 240) : Math.Clamp(rawWidth, 180, 360);
 
         // One exact height rather than a min/max window: the previous max was deliberately larger
         // than the viewport, so the tallest cards were always clipped. Never round up here.
@@ -1587,13 +1592,28 @@ public sealed partial class MainWindow : Window
 
         if (appWindow.Presenter is OverlappedPresenter presenter)
         {
-            presenter.SetBorderAndTitleBar(false, false);
-            presenter.IsResizable = false;
+            ApplyResizeMode(presenter, CurrentScreen());
             presenter.IsMaximizable = false;
             presenter.IsMinimizable = false;
             // A docked bar overlaps the taskbar, so without this it would be painted over.
             presenter.IsAlwaysOnTop = true;
         }
+
+        var pointerSource = Microsoft.UI.Input.InputNonClientPointerSource.GetForWindowId(windowId);
+        pointerSource.ExitedMoveSize += (_, _) =>
+        {
+            if (!_isVisible || _settings.PanelPosition != PanelPosition.Cursor) return;
+            var size = appWindow.Size;
+            if (_lastAppliedSize is { } previous && previous.Width == size.Width && previous.Height == size.Height) return;
+
+            var scale = _root.XamlRoot.RasterizationScale;
+            _settings.CursorWidth = (int)Math.Round(size.Width / scale);
+            _settings.CursorHeight = (int)Math.Round(size.Height / scale);
+            _lastAppliedSize = size;
+            _lastAppliedRect = null;
+            try { _settings.Save(); }
+            catch (Exception ex) { AppLog.Error("Could not save floating panel size.", ex); }
+        };
 
         // The presenter flag is applied through the same WS_EX_TOPMOST bit, but setting it directly
         // also re-asserts the position in the topmost z-order band, which is what keeps the panel
@@ -1641,7 +1661,7 @@ public sealed partial class MainWindow : Window
     /// Deliberately <c>rcMonitor</c> and not <c>rcWork</c>: the docked bar is meant to reach the
     /// physical screen edge and sit over the taskbar, which it can do because the panel is topmost.
     /// </remarks>
-    private static ScreenBounds CurrentScreen()
+    private ScreenBounds CurrentScreen()
     {
         NativeMethods.GetCursorPos(out var cursor);
         var monitor = NativeMethods.MonitorFromPoint(cursor, NativeMethods.MonitorDefaultToNearest);
@@ -1660,11 +1680,12 @@ public sealed partial class MainWindow : Window
             scale = dpiX / 96.0;
         }
 
+        var bounds = _settings.PanelPosition == PanelPosition.Cursor ? info.Work : info.Monitor;
         return new ScreenBounds(
-            info.Monitor.Left,
-            info.Monitor.Top,
-            info.Monitor.Right - info.Monitor.Left,
-            info.Monitor.Bottom - info.Monitor.Top,
+            bounds.Left,
+            bounds.Top,
+            bounds.Right - bounds.Left,
+            bounds.Bottom - bounds.Top,
             scale);
     }
 
@@ -1681,8 +1702,6 @@ public sealed partial class MainWindow : Window
         public int Px(double dips) => (int)Math.Round(dips * Scale);
     }
 
-    private void ApplyWindowSizeForCurrentPosition() => ApplyWindowSizeForCurrentPosition(SizeForCurrentPosition());
-
     private void ApplyWindowSizeForCurrentPosition(SizeInt32 size)
     {
         if (_lastAppliedSize is SizeInt32 applied &&
@@ -1694,6 +1713,20 @@ public sealed partial class MainWindow : Window
 
         AppWindow.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(_hwnd)).Resize(size);
         _lastAppliedSize = size;
+    }
+
+    private static int CursorLimit(int extent, ScreenBounds screen) => Math.Max(1, extent - 2 * screen.Px(12));
+
+    private void ApplyResizeMode(OverlappedPresenter presenter, ScreenBounds screen)
+    {
+        var floating = _settings.PanelPosition == PanelPosition.Cursor;
+        if (presenter.HasBorder != floating || presenter.HasTitleBar)
+            presenter.SetBorderAndTitleBar(floating, false);
+        presenter.IsResizable = floating;
+        presenter.PreferredMinimumWidth = floating ? Math.Min(screen.Px(360), CursorLimit(screen.Width, screen)) : null;
+        presenter.PreferredMinimumHeight = floating ? Math.Min(screen.Px(260), CursorLimit(screen.Height, screen)) : null;
+        presenter.PreferredMaximumWidth = floating ? CursorLimit(screen.Width, screen) : null;
+        presenter.PreferredMaximumHeight = floating ? CursorLimit(screen.Height, screen) : null;
     }
 
     private SizeInt32 SizeForCurrentPosition() => SizeForCurrentPosition(CurrentScreen());
@@ -1709,6 +1742,9 @@ public sealed partial class MainWindow : Window
             new SizeInt32(screen.Width, screen.Px(Math.Clamp(_settings.BarHeight, 160, 600))),
         PanelPosition.Left or PanelPosition.Right =>
             new SizeInt32(screen.Px(SidebarWidth), screen.Height),
+        PanelPosition.Cursor => new SizeInt32(
+            Math.Clamp(screen.Px(Math.Clamp(_settings.CursorWidth, 360, 32768)), 1, CursorLimit(screen.Width, screen)),
+            Math.Clamp(screen.Px(Math.Clamp(_settings.CursorHeight, 260, 32768)), 1, CursorLimit(screen.Height, screen))),
         _ => new SizeInt32(screen.Px(PanelWidth), screen.Px(PanelHeight))
     };
 
@@ -1720,6 +1756,7 @@ public sealed partial class MainWindow : Window
     private void PositionForCurrentSetting()
     {
         var screen = CurrentScreen();
+        if (AppWindow.Presenter is OverlappedPresenter presenter) ApplyResizeMode(presenter, screen);
         var size = SizeForCurrentPosition(screen);
         ApplyWindowSizeForCurrentPosition(size);
 
