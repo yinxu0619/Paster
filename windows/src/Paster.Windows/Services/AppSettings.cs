@@ -14,6 +14,10 @@ public sealed class AppSettings
 
     public int HistoryLimit { get; set; } = 200;
     public PanelPosition PanelPosition { get; set; } = PanelPosition.Bottom;
+    // Logical pixels, so the user's choice follows the panel across display scales.
+    public int CursorWidth { get; set; } = 680;
+    public int CursorHeight { get; set; } = 640;
+    public bool CompactCards { get; set; }
     public double BarHeight { get; set; } = 240;
     public bool LaunchAtLogin { get; set; }
     public List<string> ExcludedProcessNames { get; set; } = [];

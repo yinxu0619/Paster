@@ -203,10 +203,19 @@ public sealed class SettingsWindow : Window
             Save(T($"Panel opacity: {(int)e.NewValue}%", $"面板不透明度：{(int)e.NewValue}%"));
         };
 
+        var compactCards = new ToggleSwitch { IsOn = _settings.CompactCards,
+            OnContent = T("On", "开"), OffContent = T("Off", "关") };
+        compactCards.Toggled += (_, _) =>
+        {
+            _settings.CompactCards = compactCards.IsOn;
+            Save(T("Card density saved.", "卡片密度已保存。"));
+        };
+
         panel.Children.Add(Section(T("Panel", "面板"), new UIElement[]
         {
             LabeledControl(T("Language", "语言"), _languageBox),
             LabeledControl(T("Position", "位置"), _positionBox),
+            LabeledControl(T("Compact cards", "紧凑卡片"), compactCards),
             LabeledControl(T("Top / bottom bar height", "顶部/底部横条高度"), _heightSlider),
             LabeledControl(T("Animation bounciness", "动画弹性"), _animationSlider),
             LabeledControl(T("Frosted glass", "毛玻璃"), _acrylicToggle),
