@@ -75,6 +75,15 @@ public sealed class AppSettings
         File.WriteAllText(_settingsPath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
     }
 
+    public void SaveCursorResize((int Width, int Height) previous, (int Width, int Height) current)
+    {
+        if (previous == current) return;
+        // A small monitor may clamp either dimension. Keep its saved preference unless the user resized that axis.
+        if (current.Width != previous.Width) CursorWidth = current.Width;
+        if (current.Height != previous.Height) CursorHeight = current.Height;
+        Save();
+    }
+
     public bool IsExcluded(string? processNameOrPath)
     {
         if (string.IsNullOrWhiteSpace(processNameOrPath))

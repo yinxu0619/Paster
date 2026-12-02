@@ -138,6 +138,8 @@ public sealed partial class MainWindow : Window
     private double _barCardHeight = 120;
     private SizeInt32? _lastAppliedSize;
     private RectInt32? _lastAppliedRect;
+    // Actual size after positioning, in logical pixels. Only set for an on-screen cursor panel.
+    private (int Width, int Height)? _cursorSizeAtLastCapture;
     private bool _windowShownOnce;
     private bool _isVisible;
 
@@ -1522,8 +1524,10 @@ public sealed partial class MainWindow : Window
     private void HidePanel()
     {
         _scroller.Stop();
-        ParkWindow();
+        SaveCursorResize();
+        _cursorSizeAtLastCapture = null;
         _isVisible = false;
+        ParkWindow();
         PanelVisibilityChanged?.Invoke(false);
         AppLog.Trace("Panel hidden (parked off-screen).");
     }
@@ -1600,20 +1604,8 @@ public sealed partial class MainWindow : Window
         }
 
         var pointerSource = Microsoft.UI.Input.InputNonClientPointerSource.GetForWindowId(windowId);
-        pointerSource.ExitedMoveSize += (_, _) =>
-        {
-            if (!_isVisible || _settings.PanelPosition != PanelPosition.Cursor) return;
-            var size = appWindow.Size;
-            if (_lastAppliedSize is { } previous && previous.Width == size.Width && previous.Height == size.Height) return;
-
-            var scale = _root.XamlRoot.RasterizationScale;
-            _settings.CursorWidth = (int)Math.Round(size.Width / scale);
-            _settings.CursorHeight = (int)Math.Round(size.Height / scale);
-            _lastAppliedSize = size;
-            _lastAppliedRect = null;
-            try { _settings.Save(); }
-            catch (Exception ex) { AppLog.Error("Could not save floating panel size.", ex); }
-        };
+        pointerSource.ExitedMoveSize += (_, _) => SaveCursorResize();
+        appWindow.Closing += (_, _) => SaveCursorResize();
 
         // The presenter flag is applied through the same WS_EX_TOPMOST bit, but setting it directly
         // also re-asserts the position in the topmost z-order band, which is what keeps the panel
@@ -1717,6 +1709,29 @@ public sealed partial class MainWindow : Window
 
     private static int CursorLimit(int extent, ScreenBounds screen) => Math.Max(1, extent - 2 * screen.Px(12));
 
+    private (int Width, int Height)? ReadCursorSize()
+    {
+        var dpi = NativeMethods.GetDpiForWindow(_hwnd);
+        var size = AppWindow.Size;
+        if (dpi == 0 || size.Width <= 0 || size.Height <= 0) return null;
+        return ((int)Math.Round(size.Width * 96d / dpi), (int)Math.Round(size.Height * 96d / dpi));
+    }
+
+    private void SaveCursorResize()
+    {
+        if (!_isVisible || _cursorSizeAtLastCapture is not { } previous ||
+            ReadCursorSize() is not { } current || previous == current) return;
+
+        _lastAppliedSize = null;
+        _lastAppliedRect = null;
+        try
+        {
+            _settings.SaveCursorResize(previous, current);
+            _cursorSizeAtLastCapture = current;
+        }
+        catch (Exception ex) { AppLog.Error("Could not save floating panel size.", ex); }
+    }
+
     private void ApplyResizeMode(OverlappedPresenter presenter, ScreenBounds screen)
     {
         var floating = _settings.PanelPosition == PanelPosition.Cursor;
@@ -1755,6 +1770,9 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void PositionForCurrentSetting()
     {
+        // Capture before any programmatic size or presenter change, including switches out of cursor mode.
+        SaveCursorResize();
+        _cursorSizeAtLastCapture = null;
         var screen = CurrentScreen();
         if (AppWindow.Presenter is OverlappedPresenter presenter) ApplyResizeMode(presenter, screen);
         var size = SizeForCurrentPosition(screen);
@@ -1777,6 +1795,7 @@ public sealed partial class MainWindow : Window
         var x = Math.Clamp(cursor.X, screen.X + margin, Math.Max(screen.X + margin, screen.Right - size.Width - margin));
         var y = Math.Clamp(cursor.Y, screen.Y + margin, Math.Max(screen.Y + margin, screen.Bottom - size.Height - margin));
         ApplyWindowRect(new RectInt32(x, y, size.Width, size.Height));
+        _cursorSizeAtLastCapture = ReadCursorSize();
     }
 
     private void PositionCenter(ScreenBounds screen, SizeInt32 size)

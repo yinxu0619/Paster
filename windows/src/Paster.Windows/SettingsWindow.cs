@@ -271,6 +271,7 @@ public sealed class SettingsWindow : Window
 
         panel.Children.Add(Section(T("About", "关于"), new UIElement[]
         {
+            LabelValue(T("Version", "版本"), typeof(SettingsWindow).Assembly.GetName().Version!.ToString(3)),
             new TextBlock
             {
                 Text = T(

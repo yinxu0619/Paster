@@ -46,6 +46,14 @@ try
     Check(restored.CursorWidth == 524 && restored.CursorHeight == 387 && restored.CompactCards,
         "Floating size and compact density survive restart");
     Check(restored.PanelPosition == PanelPosition.Cursor, "Cursor setting survives restart");
+    restored.SaveCursorResize((524, 387), (602, 418));
+    var resized = AppSettings.Load(settingsPath);
+    Check((resized.CursorWidth, resized.CursorHeight) == (602, 418), "A captured floating resize persists both axes");
+    resized.SaveCursorResize((500, 418), (500, 375));
+    resized.SaveCursorResize((500, 375), (500, 375));
+    resized = AppSettings.Load(settingsPath);
+    Check((resized.CursorWidth, resized.CursorHeight) == (602, 375),
+        "A height-only resize or unchanged close on a smaller monitor preserves the preferred width");
 
     var db = new ClipboardDatabase(Path.Combine(root, "clipboard.db"));
     await db.InitializeAsync();
